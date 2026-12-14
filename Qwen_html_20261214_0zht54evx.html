@@ -151,6 +151,9 @@
         .hidden { display: none !important; }
         #fileInput { display: none; }
     </style>
+    <!-- Скрипты Google API -->
+    <script src="AIzaSyCjcSC1UX5JWTOci1zJ9r-MyCAQpS4aku0"></script>
+    <script src="198028080546-2086hlj3n301jk7uv357v0i0j912636h.apps.googleusercontent.com" async defer></script>
 </head>
 <body>
 
@@ -243,412 +246,654 @@
         </div>
     </div>
 
-    <script>
-        // === ИНИЦИАЛИЗАЦИЯ INDEXEDDB ===
-        const DB_NAME = 'MemoryBoxDB';
-        const DB_VERSION = 1;
-        let db;
+<script>
+    // === КОНФИГУРАЦИЯ GOOGLE (ЗАПОЛНИТЕ ЭТИ ПОЛЯ!) ===
+    const CLIENT_ID = 'ВАШ_CLIENT_ID.apps.googleusercontent.com'; // Вставьте ваш Client ID
+    const API_KEY = 'ВАШ_API_KEY'; // Вставьте ваш API Key
+    const DISCOVERY_DOCS = [
+        "https://www.googleapis.com/discovery/v1/apis/drive/v3/rest",
+        "https://sheets.googleapis.com/$discovery/rest?version=v4"
+    ];
+    const SCOPES = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets';
+    
+    let tokenClient;
+    let gapiInited = false;
+    let gisInited = false;
 
-        function initDB() {
-            return new Promise((resolve, reject) => {
-                const request = indexedDB.open(DB_NAME, DB_VERSION);
-                request.onerror = () => reject(request.error);
-                request.onsuccess = () => { db = request.result; resolve(db); };
-                request.onupgradeneeded = (event) => {
-                    const database = event.target.result;
-                    if (!database.objectStoreNames.contains('entries')) {
-                        database.createObjectStore('entries', { keyPath: 'date' });
-                    }
-                    if (!database.objectStoreNames.contains('syncQueue')) {
-                        database.createObjectStore('syncQueue', { keyPath: 'id', autoIncrement: true });
-                    }
-                };
-            });
-        }
+    // === ИНИЦИАЛИЗАЦИЯ INDEXEDDB ===
+    const DB_NAME = 'MemoryBoxDB';
+    const DB_VERSION = 1;
+    let db;
 
-        // === ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ ===
-        let currentDate = new Date();
-        let currentEntryDate = null;
-        let selectedMoodColor = null;
-        let currentPhotoBase64 = null;
-        let conflictResolutionData = null;
-
-        const monthNames = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
-        const dayNames = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"];
-
-        // === КАЛЕНДАРЬ ===
-        function renderCalendar() {
-            const year = currentDate.getFullYear();
-            const month = currentDate.getMonth();
-            
-            // Установка цвета фона месяца
-            document.body.style.backgroundColor = `var(--month-${month})`;
-            
-            document.getElementById('monthYearDisplay').textContent = `${monthNames[month]} ${year}`;
-            const grid = document.getElementById('calendarGrid');
-            grid.innerHTML = '';
-
-            dayNames.forEach(day => {
-                const el = document.createElement('div');
-                el.className = 'day-name';
-                el.textContent = day;
-                grid.appendChild(el);
-            });
-
-            const firstDay = new Date(year, month, 1);
-            const lastDay = new Date(year, month + 1, 0);
-            const daysInMonth = lastDay.getDate();
-            
-            // Корректировка для начала недели с понедельника (0=Вс -> 7, Пн=1)
-            let startDay = firstDay.getDay() || 7;
-            
-            for (let i = 1; i < startDay; i++) {
-                const el = document.createElement('div');
-                el.className = 'day-cell empty';
-                grid.appendChild(el);
-            }
-
-            const today = new Date();
-            const todayStr = formatDate(today);
-
-            // Получаем записи для текущего месяца
-            const getAllEntries().then(entries => {
-                for (let day = 1; day <= daysInMonth; day++) {
-                    const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-                    const el = document.createElement('div');
-                    el.className = 'day-cell';
-                    el.textContent = day;
-                    
-                    if (dateStr === todayStr) el.classList.add('today');
-                    
-                    const entry = entries.find(e => e.date === dateStr);
-                    if (entry && entry.mood) {
-                        el.classList.add('has-entry');
-                        el.style.setProperty('--mood-color', entry.mood);
-                    }
-                    
-                    el.onclick = () => openEntry(dateStr);
-                    grid.appendChild(el);
+    function initDB() {
+        return new Promise((resolve, reject) => {
+            const request = indexedDB.open(DB_NAME, DB_VERSION);
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => { db = request.result; resolve(db); };
+            request.onupgradeneeded = (event) => {
+                const database = event.target.result;
+                if (!database.objectStoreNames.contains('entries')) {
+                    database.createObjectStore('entries', { keyPath: 'date' });
                 }
-            });
-        }
-
-        function changeMonth(delta) {
-            currentDate.setMonth(currentDate.getMonth() + delta);
-            renderCalendar();
-        }
-
-        // === ГАЛЕРЕЯ ===
-        function renderGallery() {
-            const grid = document.getElementById('galleryGrid');
-            grid.innerHTML = '';
-            
-            getAllEntries().then(entries => {
-                // Сортировка от новых к старым
-                entries.sort((a, b) => new Date(b.date) - new Date(a.date));
-                
-                entries.forEach(entry => {
-                    if (!entry.photo) return;
-                    const month = new Date(entry.date).getMonth();
-                    const el = document.createElement('div');
-                    el.className = 'gallery-item';
-                    el.style.backgroundImage = `url(${entry.photo})`;
-                    el.style.setProperty('--month-bg', `var(--month-${month})`);
-                    el.onclick = () => openEntry(entry.date);
-                    grid.appendChild(el);
-                });
-            });
-        }
-
-        // === УПРАВЛЕНИЕ ЗАПИСЯМИ ===
-        function openEntry(dateStr) {
-            currentEntryDate = dateStr;
-            document.getElementById('entryDateDisplay').textContent = new Date(dateStr).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
-            
-            // Сброс полей (без autofocus!)
-            document.getElementById('q1').value = '';
-            document.getElementById('q2').value = '';
-            document.getElementById('q3').value = '';
-            document.getElementById('q4').value = '';
-            document.getElementById('q5').value = '';
-            document.getElementById('photoPreview').classList.add('hidden');
-            document.getElementById('photoPlaceholder').classList.remove('hidden');
-            currentPhotoBase64 = null;
-            
-            document.querySelectorAll('.mood-color').forEach(el => el.classList.remove('selected'));
-            selectedMoodColor = null;
-
-            getEntry(dateStr).then(entry => {
-                if (entry) {
-                    document.getElementById('q1').value = entry.answers?.q1 || '';
-                    document.getElementById('q2').value = entry.answers?.q2 || '';
-                    document.getElementById('q3').value = entry.answers?.q3 || '';
-                    document.getElementById('q4').value = entry.answers?.q4 || '';
-                    document.getElementById('q5').value = entry.answers?.q5 || '';
-                    
-                    if (entry.photo) {
-                        currentPhotoBase64 = entry.photo;
-                        document.getElementById('photoPreview').src = entry.photo;
-                        document.getElementById('photoPreview').classList.remove('hidden');
-                        document.getElementById('photoPlaceholder').classList.add('hidden');
-                    }
-                    
-                    if (entry.mood) {
-                        selectedMoodColor = entry.mood;
-                        const moodEl = document.querySelector(`.mood-color[data-mood="${entry.mood}"]`);
-                        if (moodEl) moodEl.classList.add('selected');
-                    }
-                }
-            });
-
-            document.getElementById('entryView').classList.add('active');
-        }
-
-        function closeEntry() {
-            document.getElementById('entryView').classList.remove('active');
-            currentEntryDate = null;
-        }
-
-        function handlePhotoSelect(input) {
-            if (input.files && input.files[0]) {
-                const reader = new FileReader();
-                reader.onload = function(e) {
-                    // Сжимаем изображение для экономии места в IndexedDB
-                    compressImage(e.target.result, 800, 0.7, (compressedBase64) => {
-                        currentPhotoBase64 = compressedBase64;
-                        document.getElementById('photoPreview').src = compressedBase64;
-                        document.getElementById('photoPreview').classList.remove('hidden');
-                        document.getElementById('photoPlaceholder').classList.add('hidden');
-                    });
-                };
-                reader.readAsDataURL(input.files[0]);
-            }
-        }
-
-        function compressImage(base64, maxWidth, quality, callback) {
-            const img = new Image();
-            img.onload = () => {
-                const canvas = document.createElement('canvas');
-                let width = img.width;
-                let height = img.height;
-                if (width > maxWidth) {
-                    height *= maxWidth / width;
-                    width = maxWidth;
-                }
-                canvas.width = width;
-                canvas.height = height;
-                const ctx = canvas.getContext('2d');
-                ctx.drawImage(img, 0, 0, width, height);
-                callback(canvas.toDataURL('image/jpeg', quality));
-            };
-            img.src = base64;
-        }
-
-        function selectMood(el) {
-            document.querySelectorAll('.mood-color').forEach(m => m.classList.remove('selected'));
-            el.classList.add('selected');
-            selectedMoodColor = el.getAttribute('data-mood');
-        }
-
-        function saveEntry() {
-            if (!currentEntryDate) return;
-            
-            const entry = {
-                date: currentEntryDate,
-                photo: currentPhotoBase64,
-                answers: {
-                    q1: document.getElementById('q1').value,
-                    q2: document.getElementById('q2').value,
-                    q3: document.getElementById('q3').value,
-                    q4: document.getElementById('q4').value,
-                    q5: document.getElementById('q5').value
-                },
-                mood: selectedMoodColor,
-                syncStatus: 'pending',
-                timestamp: Date.now()
-            };
-
-            saveEntryToDB(entry).then(() => {
-                addToSyncQueue('update', currentEntryDate);
-                closeEntry();
-                renderCalendar();
-                renderGallery();
-            });
-        }
-
-        function deleteCurrentEntry() {
-            if (!currentEntryDate) return;
-            // Без подтверждения, как указано в спецификации
-            deleteEntryFromDB(currentEntryDate).then(() => {
-                addToSyncQueue('delete', currentEntryDate);
-                closeEntry();
-                renderCalendar();
-                renderGallery();
-            });
-        }
-
-        // === INDEXEDDB ОПЕРАЦИИ ===
-        function getAllEntries() {
-            return new Promise((resolve) => {
-                const tx = db.transaction('entries', 'readonly');
-                const store = tx.objectStore('entries');
-                const request = store.getAll();
-                request.onsuccess = () => resolve(request.result);
-            });
-        }
-
-        function getEntry(date) {
-            return new Promise((resolve) => {
-                const tx = db.transaction('entries', 'readonly');
-                const store = tx.objectStore('entries');
-                const request = store.get(date);
-                request.onsuccess = () => resolve(request.result);
-            });
-        }
-
-        function saveEntryToDB(entry) {
-            return new Promise((resolve) => {
-                const tx = db.transaction('entries', 'readwrite');
-                const store = tx.objectStore('entries');
-                store.put(entry);
-                tx.oncomplete = () => resolve();
-            });
-        }
-
-        function deleteEntryFromDB(date) {
-            return new Promise((resolve) => {
-                const tx = db.transaction('entries', 'readwrite');
-                const store = tx.objectStore('entries');
-                store.delete(date);
-                tx.oncomplete = () => resolve();
-            });
-        }
-
-        function addToSyncQueue(action, date) {
-            const tx = db.transaction('syncQueue', 'readwrite');
-            const store = tx.objectStore('syncQueue');
-            store.add({ action, date, timestamp: Date.now() });
-        }
-
-        // === ЭКСПОРТ И ВОССТАНОВЛЕНИЕ ===
-        function exportData() {
-            getAllEntries().then(entries => {
-                const dataStr = JSON.stringify(entries, null, 2);
-                const blob = new Blob([dataStr], { type: 'application/json' });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `memorybox_backup_${formatDate(new Date())}.json`;
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
-                URL.revokeObjectURL(url);
-            });
-        }
-
-        function restoreData(input) {
-            const file = input.files[0];
-            if (!file) return;
-            
-            const reader = new FileReader();
-            reader.onload = async (e) => {
-                try {
-                    const importedEntries = JSON.parse(e.target.result);
-                    const existingEntries = await getAllEntries();
-                    const existingDates = new Set(existingEntries.map(e => e.date));
-                    
-                    for (const entry of importedEntries) {
-                        if (existingDates.has(entry.date)) {
-                            // Конфликт: показываем модальное окно
-                            conflictResolutionData = { entry, existingDate: entry.date };
-                            document.getElementById('conflictDateText').textContent = `Дата: ${entry.date}`;
-                            document.getElementById('conflictModal').classList.add('active');
-                            // Приостанавливаем цикл до разрешения конфликта (упрощенно: обрабатываем после)
-                            break; 
-                        } else {
-                            entry.syncStatus = 'pending';
-                            await saveEntryToDB(entry);
-                            addToSyncQueue('update', entry.date);
-                        }
-                    }
-                    renderCalendar();
-                    renderGallery();
-                } catch (err) {
-                    alert('Ошибка чтения файла');
+                if (!database.objectStoreNames.contains('syncQueue')) {
+                    database.createObjectStore('syncQueue', { keyPath: 'id', autoIncrement: true });
                 }
             };
-            reader.readAsText(file);
-            input.value = ''; // Сброс для повторного выбора
-        }
+        });
+    }
 
-        function resolveConflict(choice) {
-            document.getElementById('conflictModal').classList.remove('active');
-            if (choice === 'replace_new' && conflictResolutionData) {
-                conflictResolutionData.entry.syncStatus = 'pending';
-                saveEntryToDB(conflictResolutionData.entry).then(() => {
-                    addToSyncQueue('update', conflictResolutionData.existingDate);
-                    renderCalendar();
-                    renderGallery();
-                });
-            }
-            // Если 'keep_existing', просто продолжаем (ничего не делаем с этой записью)
-            conflictResolutionData = null;
-        }
+    // === ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ ===
+    let currentDate = new Date();
+    let currentEntryDate = null;
+    let selectedMoodColor = null;
+    let currentPhotoBase64 = null;
+    let conflictResolutionData = null;
 
-        // === GOOGLE SYNC (ЗАГОТОВКА) ===
-        function triggerGoogleSync() {
-            // Здесь должна быть интеграция с gapi.client.drive и gapi.client.sheets
-            // Для полноценной работы необходимо:
-            // 1. Зарегистрировать проект в Google Cloud Console
-            // 2. Включить Google Drive API и Google Sheets API
-            // 3. Получить CLIENT_ID и API_KEY
-            // 4. Реализовать gapi.auth2.authorize и загрузку файлов
-            
-            alert('Синхронизация: Для настройки Google API добавьте CLIENT_ID в код и следуйте инструкциям в README. Пока данные сохраняются локально и доступны для экспорта.');
-            
-            // Пример обработки очереди:
-            // const tx = db.transaction('syncQueue', 'readonly');
-            // const store = tx.objectStore('syncQueue');
-            // const request = store.getAll();
-            // request.onsuccess = () => { processQueue(request.result); }
-        }
+    const monthNames = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
+    const dayNames = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"];
 
-        // === УТИЛИТЫ ===
-        function formatDate(date) {
-            return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+    // === GOOGLE API INIT ===
+    function gapiLoaded() {
+        gapi.load('client', initializeGapiClient);
+    }
+    async function initializeGapiClient() {
+        await gapi.client.init({ apiKey: API_KEY, discoveryDocs: DISCOVERY_DOCS });
+        gapiInited = true;
+        maybeEnableButtons();
+    }
+    function gisLoaded() {
+        tokenClient = google.accounts.oauth2.initTokenClient({
+            client_id: CLIENT_ID,
+            scope: SCOPES,
+            callback: '', // Определяется при вызове
+        });
+        gisInited = true;
+        maybeEnableButtons();
+    }
+    function maybeEnableButtons() {
+        if (gapiInited && gisInited) {
+            console.log("Google API готов к работе");
         }
+    }
 
-        function switchTab(tab) {
-            document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
-            document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-            
-            if (tab === 'calendar') {
-                document.getElementById('calendarView').classList.add('active');
-                document.querySelectorAll('.nav-btn')[0].classList.add('active');
-                renderCalendar();
+    // Запрос токена доступа (вызывается при нажатии кнопки синхронизации)
+    function requestGoogleAccess() {
+        return new Promise((resolve, reject) => {
+            tokenClient.callback = async (resp) => {
+                if (resp.error !== undefined) {
+                    reject(resp);
+                } else {
+                    resolve(resp.access_token);
+                }
+            };
+            if (gapi.client.getToken() === null) {
+                tokenClient.requestAccessToken({ prompt: 'consent' });
             } else {
-                document.getElementById('galleryView').classList.add('active');
-                document.querySelectorAll('.nav-btn')[1].classList.add('active');
-                renderGallery();
+                tokenClient.requestAccessToken({ prompt: '' });
             }
+        });
+    }
+
+    // === КАЛЕНДАРЬ И ГАЛЕРЕЯ (без изменений) ===
+    function renderCalendar() {
+        const year = currentDate.getFullYear();
+        const month = currentDate.getMonth();
+        document.body.style.backgroundColor = `var(--month-${month})`;
+        document.getElementById('monthYearDisplay').textContent = `${monthNames[month]} ${year}`;
+        const grid = document.getElementById('calendarGrid');
+        grid.innerHTML = '';
+
+        dayNames.forEach(day => {
+            const el = document.createElement('div');
+            el.className = 'day-name';
+            el.textContent = day;
+            grid.appendChild(el);
+        });
+
+        const firstDay = new Date(year, month, 1);
+        const lastDay = new Date(year, month + 1, 0);
+        const daysInMonth = lastDay.getDate();
+        let startDay = firstDay.getDay() || 7;
+        
+        for (let i = 1; i < startDay; i++) {
+            const el = document.createElement('div');
+            el.className = 'day-cell empty';
+            grid.appendChild(el);
         }
 
-        // === ЗАПУСК ===
-        window.onload = async () => {
-            await initDB();
-            renderCalendar();
-            
-            // Регистрация Service Worker для PWA
-            if ('serviceWorker' in navigator) {
-                navigator.serviceWorker.register('sw.js').catch(err => console.log('SW registration failed', err));
+        const today = new Date();
+        const todayStr = formatDate(today);
+
+        getAllEntries().then(entries => {
+            for (let day = 1; day <= daysInMonth; day++) {
+                const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+                const el = document.createElement('div');
+                el.className = 'day-cell';
+                el.textContent = day;
+                if (dateStr === todayStr) el.classList.add('today');
+                
+                const entry = entries.find(e => e.date === dateStr);
+                if (entry && entry.mood) {
+                    el.classList.add('has-entry');
+                    el.style.setProperty('--mood-color', entry.mood);
+                }
+                el.onclick = () => openEntry(dateStr);
+                grid.appendChild(el);
             }
+        });
+    }
+
+    function changeMonth(delta) {
+        currentDate.setMonth(currentDate.getMonth() + delta);
+        renderCalendar();
+    }
+
+    function renderGallery() {
+        const grid = document.getElementById('galleryGrid');
+        grid.innerHTML = '';
+        getAllEntries().then(entries => {
+            entries.sort((a, b) => new Date(b.date) - new Date(a.date));
+            entries.forEach(entry => {
+                if (!entry.photo) return;
+                const month = new Date(entry.date).getMonth();
+                const el = document.createElement('div');
+                el.className = 'gallery-item';
+                el.style.backgroundImage = `url(${entry.photo})`;
+                el.style.setProperty('--month-bg', `var(--month-${month})`);
+                el.onclick = () => openEntry(entry.date);
+                grid.appendChild(el);
+            });
+        });
+    }
+
+    // === УПРАВЛЕНИЕ ЗАПИСЯМИ ===
+    function openEntry(dateStr) {
+        currentEntryDate = dateStr;
+        document.getElementById('entryDateDisplay').textContent = new Date(dateStr).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+        
+        document.getElementById('q1').value = '';
+        document.getElementById('q2').value = '';
+        document.getElementById('q3').value = '';
+        document.getElementById('q4').value = '';
+        document.getElementById('q5').value = '';
+        document.getElementById('photoPreview').classList.add('hidden');
+        document.getElementById('photoPlaceholder').classList.remove('hidden');
+        currentPhotoBase64 = null;
+        
+        document.querySelectorAll('.mood-color').forEach(el => el.classList.remove('selected'));
+        selectedMoodColor = null;
+
+        getEntry(dateStr).then(entry => {
+            if (entry) {
+                document.getElementById('q1').value = entry.answers?.q1 || '';
+                document.getElementById('q2').value = entry.answers?.q2 || '';
+                document.getElementById('q3').value = entry.answers?.q3 || '';
+                document.getElementById('q4').value = entry.answers?.q4 || '';
+                document.getElementById('q5').value = entry.answers?.q5 || '';
+                
+                if (entry.photo) {
+                    currentPhotoBase64 = entry.photo;
+                    document.getElementById('photoPreview').src = entry.photo;
+                    document.getElementById('photoPreview').classList.remove('hidden');
+                    document.getElementById('photoPlaceholder').classList.add('hidden');
+                }
+                if (entry.mood) {
+                    selectedMoodColor = entry.mood;
+                    const moodEl = document.querySelector(`.mood-color[data-mood="${entry.mood}"]`);
+                    if (moodEl) moodEl.classList.add('selected');
+                }
+            }
+        });
+        document.getElementById('entryView').classList.add('active');
+    }
+
+    function closeEntry() {
+        document.getElementById('entryView').classList.remove('active');
+        currentEntryDate = null;
+    }
+
+    function handlePhotoSelect(input) {
+        if (input.files && input.files[0]) {
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                compressImage(e.target.result, 800, 0.7, (compressedBase64) => {
+                    currentPhotoBase64 = compressedBase64;
+                    document.getElementById('photoPreview').src = compressedBase64;
+                    document.getElementById('photoPreview').classList.remove('hidden');
+                    document.getElementById('photoPlaceholder').classList.add('hidden');
+                });
+            };
+            reader.readAsDataURL(input.files[0]);
+        }
+    }
+
+    function compressImage(base64, maxWidth, quality, callback) {
+        const img = new Image();
+        img.onload = () => {
+            const canvas = document.createElement('canvas');
+            let width = img.width;
+            let height = img.height;
+            if (width > maxWidth) {
+                height *= maxWidth / width;
+                width = maxWidth;
+            }
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, width, height);
+            callback(canvas.toDataURL('image/jpeg', quality));
+        };
+        img.src = base64;
+    }
+
+    function selectMood(el) {
+        document.querySelectorAll('.mood-color').forEach(m => m.classList.remove('selected'));
+        el.classList.add('selected');
+        selectedMoodColor = el.getAttribute('data-mood');
+    }
+
+    function saveEntry() {
+        if (!currentEntryDate) return;
+        const entry = {
+            date: currentEntryDate,
+            photo: currentPhotoBase64,
+            answers: {
+                q1: document.getElementById('q1').value,
+                q2: document.getElementById('q2').value,
+                q3: document.getElementById('q3').value,
+                q4: document.getElementById('q4').value,
+                q5: document.getElementById('q5').value
+            },
+            mood: selectedMoodColor,
+            driveFileId: null, // Будет заполнено при синхронизации
+            syncStatus: 'pending',
+            timestamp: Date.now()
         };
 
-        // Обработка онлайн/офлайн
-        window.addEventListener('online', () => {
-            // Автоматическая синхронизация при появлении интернета
-            triggerGoogleSync();
+        saveEntryToDB(entry).then(() => {
+            addToSyncQueue('update', currentEntryDate);
+            closeEntry();
+            renderCalendar();
+            renderGallery();
         });
-    </script>
+    }
+
+    function deleteCurrentEntry() {
+        if (!currentEntryDate) return;
+        deleteEntryFromDB(currentEntryDate).then(() => {
+            addToSyncQueue('delete', currentEntryDate);
+            closeEntry();
+            renderCalendar();
+            renderGallery();
+        });
+    }
+
+    // === INDEXEDDB ОПЕРАЦИИ ===
+    function getAllEntries() {
+        return new Promise((resolve) => {
+            const tx = db.transaction('entries', 'readonly');
+            const store = tx.objectStore('entries');
+            const request = store.getAll();
+            request.onsuccess = () => resolve(request.result);
+        });
+    }
+
+    function getEntry(date) {
+        return new Promise((resolve) => {
+            const tx = db.transaction('entries', 'readonly');
+            const store = tx.objectStore('entries');
+            const request = store.get(date);
+            request.onsuccess = () => resolve(request.result);
+        });
+    }
+
+    function saveEntryToDB(entry) {
+        return new Promise((resolve) => {
+            const tx = db.transaction('entries', 'readwrite');
+            const store = tx.objectStore('entries');
+            store.put(entry);
+            tx.oncomplete = () => resolve();
+        });
+    }
+
+    function deleteEntryFromDB(date) {
+        return new Promise((resolve) => {
+            const tx = db.transaction('entries', 'readwrite');
+            const store = tx.objectStore('entries');
+            store.delete(date);
+            tx.oncomplete = () => resolve();
+        });
+    }
+
+    function addToSyncQueue(action, date) {
+        const tx = db.transaction('syncQueue', 'readwrite');
+        const store = tx.objectStore('syncQueue');
+        store.add({ action, date, timestamp: Date.now() });
+    }
+
+    function clearSyncQueue() {
+        const tx = db.transaction('syncQueue', 'readwrite');
+        const store = tx.objectStore('syncQueue');
+        store.clear();
+    }
+
+    // === GOOGLE СИНХРОНИЗАЦИЯ ===
+    async function triggerGoogleSync() {
+        if (!navigator.onLine) {
+            alert('Нет подключения к интернету. Изменения сохранены локально и будут синхронизированы позже.');
+            return;
+        }
+
+        try {
+            // 1. Запрашиваем доступ у пользователя
+            await requestGoogleAccess();
+            alert('Доступ получен. Начинаю синхронизацию...');
+
+            // 2. Получаем очередь задач
+            const tx = db.transaction('syncQueue', 'readonly');
+            const store = tx.objectStore('syncQueue');
+            const queueRequest = store.getAll();
+            
+            queueRequest.onsuccess = async () => {
+                const queue = queueRequest.result;
+                if (queue.length === 0) {
+                    alert('Все данные уже синхронизированы!');
+                    return;
+                }
+
+                // 3. Обрабатываем каждую задачу в очереди
+                for (const task of queue) {
+                    const entry = await getEntry(task.date);
+                    
+                    if (task.action === 'update') {
+                        await syncUpdateToGoogle(entry);
+                    } else if (task.action === 'delete') {
+                        await syncDeleteFromGoogle(task.date);
+                    }
+                }
+
+                // 4. Очищаем очередь после успешной синхронизации
+                clearSyncQueue();
+                alert('Синхронизация успешно завершена!');
+            };
+        } catch (error) {
+            console.error('Ошибка синхронизации:', error);
+            alert('Ошибка синхронизации. Проверьте настройки CLIENT_ID и разрешение в Google.');
+        }
+    }
+
+    async function syncUpdateToGoogle(entry) {
+        let fileId = entry.driveFileId;
+
+        // Шаг А: Загрузка/обновление фото в Google Drive
+        if (entry.photo) {
+            fileId = await uploadPhotoToDrive(entry.date, entry.photo, fileId);
+            // Сохраняем новый fileId локально
+            entry.driveFileId = fileId;
+            await saveEntryToDB(entry);
+        }
+
+        // Шаг Б: Обновление строки в Google Sheets
+        await updateGoogleSheetRow(entry, fileId);
+    }
+
+    async function uploadPhotoToDrive(date, base64Data, existingFileId) {
+        // Конвертация Base64 в Blob
+        const byteString = atob(base64Data.split(',')[1]);
+        const mimeString = base64Data.split(',')[0].split(':')[1].split(';')[0];
+        const ab = new ArrayBuffer(byteString.length);
+        const ia = new Uint8Array(ab);
+        for (let i = 0; i < byteString.length; i++) {
+            ia[i] = byteString.charCodeAt(i);
+        }
+        const blob = new Blob([ab], { type: mimeString });
+
+        const metadata = {
+            name: `MemoryBox_${date}.jpg`,
+            mimeType: 'image/jpeg'
+        };
+
+        const form = new FormData();
+        form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
+        form.append('file', blob);
+
+        let url = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
+        let method = 'POST';
+
+        // Если файл уже существует, обновляем его
+        if (existingFileId) {
+            url = `https://www.googleapis.com/upload/drive/v3/files/${existingFileId}?uploadType=multipart`;
+            method = 'PATCH';
+        }
+
+        const response = await gapi.client.request({
+            path: url.replace('https://www.googleapis.com', ''), // gapi.client.request требует относительный путь или полный, но с правильными заголовками
+            method: method,
+            body: form,
+            headers: { 'Content-Type': 'multipart/related' }
+        });
+        
+        // Примечание: gapi.client.request с FormData иногда требует прямого fetch. 
+        // Для надежности используем стандартный fetch с токеном:
+        const token = gapi.client.getToken().access_token;
+        const fetchResponse = await fetch(url, {
+            method: method,
+            headers: {
+                'Authorization': `Bearer ${token}`
+            },
+            body: form
+        });
+        
+        const result = await fetchResponse.json();
+        return result.id;
+    }
+
+    async function updateGoogleSheetRow(entry, fileId) {
+        // Сначала нужно найти ID таблицы. Для простоты, мы создадим новую, если не знаем ID, 
+        // но в идеале ID таблицы должен храниться в IndexedDB или LocalStorage.
+        let sheetId = localStorage.getItem('memoryBoxSheetId');
+        
+        if (!sheetId) {
+            // Создаем новую таблицу при первой синхронизации
+            const newSheet = await gapi.client.sheets.spreadsheets.create({
+                properties: { title: 'Memory Box Data' }
+            });
+            sheetId = newSheet.result.spreadsheetId;
+            localStorage.setItem('memoryBoxSheetId', sheetId);
+            
+            // Создаем заголовки
+            await gapi.client.sheets.spreadsheets.values.update({
+                spreadsheetId: sheetId,
+                range: 'Sheet1!A1:H1',
+                valueInputOption: 'RAW',
+                resource: { values: [['Date', 'Mood', 'Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'DriveFileId']] }
+            });
+        }
+
+        // Формируем строку данных
+        const rowData = [[
+            entry.date,
+            entry.mood || '',
+            entry.answers?.q1 || '',
+            entry.answers?.q2 || '',
+            entry.answers?.q3 || '',
+            entry.answers?.q4 || '',
+            entry.answers?.q5 || '',
+            fileId || ''
+        ]];
+
+        // Проверяем, есть ли уже строка с этой датой, чтобы обновить её, а не добавить дубликат
+        const readResponse = await gapi.client.sheets.spreadsheets.values.get({
+            spreadsheetId: sheetId,
+            range: 'Sheet1!A:A'
+        });
+        
+        const dates = readResponse.result.values ? readResponse.result.values.map(r => r[0]) : [];
+        const rowIndex = dates.indexOf(entry.date);
+
+        if (rowIndex !== -1) {
+            // Обновляем существующую строку (индекс + 1, так как A1 - это заголовок)
+            const range = `Sheet1!A${rowIndex + 1}:H${rowIndex + 1}`;
+            await gapi.client.sheets.spreadsheets.values.update({
+                spreadsheetId: sheetId,
+                range: range,
+                valueInputOption: 'RAW',
+                resource: { values: rowData }
+            });
+        } else {
+            // Добавляем новую строку в конец
+            await gapi.client.sheets.spreadsheets.values.append({
+                spreadsheetId: sheetId,
+                range: 'Sheet1!A2:H',
+                valueInputOption: 'RAW',
+                resource: { values: rowData }
+            });
+        }
+    }
+
+    async function syncDeleteFromGoogle(date) {
+        const sheetId = localStorage.getItem('memoryBoxSheetId');
+        if (!sheetId) return;
+
+        // Находим строку с этой датой
+        const readResponse = await gapi.client.sheets.spreadsheets.values.get({
+            spreadsheetId: sheetId,
+            range: 'Sheet1!A:H'
+        });
+        
+        const rows = readResponse.result.values || [];
+        const rowIndex = rows.findIndex(r => r[0] === date);
+        
+        if (rowIndex !== -1) {
+            const fileId = rows[rowIndex][7]; // DriveFileId в 8-м столбце (индекс 7)
+            
+            // Удаляем файл из Drive, если он есть
+            if (fileId) {
+                try {
+                    await gapi.client.drive.files.delete({ fileId: fileId });
+                } catch(e) { console.log('Файл уже удален или не найден'); }
+            }
+
+            // Удаляем строку из Sheets (используем Sheets API v4 batchUpdate для удаления строки)
+            await gapi.client.sheets.spreadsheets.batchUpdate({
+                spreadsheetId: sheetId,
+                resource: {
+                    requests: [{
+                        deleteDimension: {
+                            range: {
+                                sheetId: 0, // Предполагаем первый лист
+                                dimension: 'ROWS',
+                                startIndex: rowIndex,
+                                endIndex: rowIndex + 1
+                            }
+                        }
+                    }]
+                }
+            });
+        }
+    }
+
+    // === ЭКСПОРТ И ВОССТАНОВЛЕНИЕ ===
+    function exportData() {
+        getAllEntries().then(entries => {
+            const dataStr = JSON.stringify(entries, null, 2);
+            const blob = new Blob([dataStr], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `memorybox_backup_${formatDate(new Date())}.json`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        });
+    }
+
+    function restoreData(input) {
+        const file = input.files[0];
+        if (!file) return;
+        
+        const reader = new FileReader();
+        reader.onload = async (e) => {
+            try {
+                const importedEntries = JSON.parse(e.target.result);
+                const existingEntries = await getAllEntries();
+                const existingDates = new Set(existingEntries.map(e => e.date));
+                
+                for (const entry of importedEntries) {
+                    if (existingDates.has(entry.date)) {
+                        conflictResolutionData = { entry, existingDate: entry.date };
+                        document.getElementById('conflictDateText').textContent = `Дата: ${entry.date}`;
+                        document.getElementById('conflictModal').classList.add('active');
+                        break; 
+                    } else {
+                        entry.syncStatus = 'pending';
+                        await saveEntryToDB(entry);
+                        addToSyncQueue('update', entry.date);
+                    }
+                }
+                renderCalendar();
+                renderGallery();
+            } catch (err) {
+                alert('Ошибка чтения файла');
+            }
+        };
+        reader.readAsText(file);
+        input.value = '';
+    }
+
+    function resolveConflict(choice) {
+        document.getElementById('conflictModal').classList.remove('active');
+        if (choice === 'replace_new' && conflictResolutionData) {
+            conflictResolutionData.entry.syncStatus = 'pending';
+            saveEntryToDB(conflictResolutionData.entry).then(() => {
+                addToSyncQueue('update', conflictResolutionData.existingDate);
+                renderCalendar();
+                renderGallery();
+            });
+        }
+        conflictResolutionData = null;
+    }
+
+    // === УТИЛИТЫ ===
+    function formatDate(date) {
+        return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+    }
+
+    function switchTab(tab) {
+        document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+        document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+        
+        if (tab === 'calendar') {
+            document.getElementById('calendarView').classList.add('active');
+            document.querySelectorAll('.nav-btn')[0].classList.add('active');
+            renderCalendar();
+        } else {
+            document.getElementById('galleryView').classList.add('active');
+            document.querySelectorAll('.nav-btn')[1].classList.add('active');
+            renderGallery();
+        }
+    }
+
+    // === ЗАПУСК ===
+    window.onload = async () => {
+        await initDB();
+        renderCalendar();
+        
+        // Инициализация Google API
+        gapiLoaded();
+        gisLoaded();
+
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('sw.js').catch(err => console.log('SW registration failed', err));
+        }
+    };
+
+    window.addEventListener('online', () => {
+        // Автоматическая попытка синхронизации при появлении интернета
+        // (потребует взаимодействия пользователя для OAuth, если токен истек)
+        console.log("Сеть доступна. Готов к синхронизации.");
+    });
+</script>
 </body>
 </html>
